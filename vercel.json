@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    { "source": "/api/command", "destination": "/api/command.py" },
+    { "source": "/api/dashboard", "destination": "/api/dashboard.py" },
+    { "source": "/api/player", "destination": "/api/player.py" },
+    { "source": "/api/players", "destination": "/api/players.py" },
+    { "source": "/api/factions", "destination": "/api/factions.py" },
+    { "source": "/api/faction-members", "destination": "/api/faction_members.py" },
+    { "source": "/api/houses", "destination": "/api/houses.py" },
+    { "source": "/api/vehicles", "destination": "/api/vehicles.py" },
+    { "source": "/api/logs", "destination": "/api/logs.py" },
+    { "source": "/panel", "destination": "/panel.html" },
+    { "source": "/panel-login", "destination": "/panel-login.html" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}
