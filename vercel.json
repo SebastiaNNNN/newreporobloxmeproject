@@ -1,16 +1,22 @@
 {
-  "rewrites": [
-    { "source": "/api/command", "destination": "/api/command.py" },
-    { "source": "/api/dashboard", "destination": "/api/dashboard.py" },
-    { "source": "/api/player", "destination": "/api/player.py" },
-    { "source": "/api/players", "destination": "/api/players.py" },
-    { "source": "/api/factions", "destination": "/api/factions.py" },
-    { "source": "/api/faction-members", "destination": "/api/faction_members.py" },
-    { "source": "/api/houses", "destination": "/api/houses.py" },
-    { "source": "/api/vehicles", "destination": "/api/vehicles.py" },
-    { "source": "/api/logs", "destination": "/api/logs.py" },
-    { "source": "/panel", "destination": "/panel.html" },
-    { "source": "/panel-login", "destination": "/panel-login.html" },
-    { "source": "/(.*)", "destination": "/index.html" }
+  "version": 2,
+  "builds": [
+    { "src": "api/*.py", "use": "@vercel/python" },
+    { "src": "*.html", "use": "@vercel/static" },
+    { "src": "*.css", "use": "@vercel/static" }
+  ],
+  "routes": [
+    { "src": "/api/command", "dest": "/api/command.py" },
+    { "src": "/api/dashboard", "dest": "/api/dashboard.py" },
+    { "src": "/api/player", "dest": "/api/player.py" },
+    { "src": "/api/players", "dest": "/api/players.py" },
+    { "src": "/api/factions", "dest": "/api/factions.py" },
+    { "src": "/api/faction-members", "dest": "/api/faction_members.py" },
+    { "src": "/api/houses", "dest": "/api/houses.py" },
+    { "src": "/api/vehicles", "dest": "/api/vehicles.py" },
+    { "src": "/api/logs", "dest": "/api/logs.py" },
+    { "src": "/panel", "dest": "/panel.html" },
+    { "src": "/panel-login", "dest": "/panel-login.html" },
+    { "src": "/(.*)", "dest": "/index.html" }
   ]
 }
