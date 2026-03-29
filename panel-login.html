@@ -297,13 +297,14 @@
     const errorBox = document.getElementById("error");
     const nameInput = document.getElementById("admin-name");
     const keyInput = document.getElementById("admin-key");
+    const loginBtn = document.getElementById("login-btn");
 
     function showError(message) {
       errorBox.textContent = message;
       errorBox.style.display = "block";
     }
 
-    function doLogin() {
+    async function doLogin() {
       const adminName = nameInput.value.trim();
       const adminKey = keyInput.value.trim();
 
@@ -314,9 +315,44 @@
         return;
       }
 
-      sessionStorage.setItem("adminName", adminName);
-      sessionStorage.setItem("adminKey", adminKey);
-      window.location.href = "/panel";
+      loginBtn.disabled = true;
+      loginBtn.textContent = "Se verifica...";
+
+      try {
+        const response = await fetch("/api/admin-login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ adminName, adminKey }),
+        });
+
+        let payload = {};
+        try {
+          payload = await response.json();
+        } catch (_) {
+          payload = { ok: false, msg: "Raspuns invalid de la server." };
+        }
+
+        if (!response.ok || !payload.ok) {
+          showError(payload.msg || payload.message || "Autentificare esuata.");
+          return;
+        }
+
+        if (!payload.csrfToken) {
+          showError("Serverul nu a returnat token CSRF.");
+          return;
+        }
+
+        sessionStorage.setItem("adminName", payload.adminName || adminName);
+        sessionStorage.setItem("adminCsrf", payload.csrfToken);
+        window.location.href = "/panel";
+      } catch (error) {
+        showError("Conexiune esuata. Incearca din nou.");
+      } finally {
+        keyInput.value = "";
+        loginBtn.disabled = false;
+        loginBtn.textContent = "Intra in Panel";
+      }
     }
 
     document.getElementById("login-btn").addEventListener("click", doLogin);
@@ -326,7 +362,7 @@
       }
     });
 
-    if (sessionStorage.getItem("adminKey") && sessionStorage.getItem("adminName")) {
+    if (sessionStorage.getItem("adminCsrf") && sessionStorage.getItem("adminName")) {
       window.location.href = "/panel";
     }
   </script>

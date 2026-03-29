@@ -1,14 +1,26 @@
-﻿"""Utility helpers shared by Vercel Python API endpoints."""
+"""Utility helpers shared by Vercel Python API endpoints."""
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import time
+from http import cookies
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 
 import requests
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, str(default)))
+    except Exception:
+        return default
+
 
 ADMIN_KEY = os.environ.get("ADMIN_KEY", "")
 DATABASE_URL = os.environ.get(
@@ -16,7 +28,19 @@ DATABASE_URL = os.environ.get(
     "https://projsmprobl-default-rtdb.europe-west1.firebasedatabase.app/",
 )
 FIREBASE_DB_SECRET = os.environ.get("FIREBASE_DB_SECRET", "")
-PANEL_ORIGIN = os.environ.get("PANEL_ORIGIN", "*")
+PANEL_ORIGIN_RAW = os.environ.get("PANEL_ORIGIN", "").strip()
+PANEL_ORIGINS = [origin.strip().rstrip("/") for origin in PANEL_ORIGIN_RAW.split(",") if origin.strip()]
+
+SESSION_COOKIE_NAME = "__Host-sevid_admin_session"
+SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "true").lower() not in ("0", "false", "no")
+ADMIN_SESSION_TTL_SECONDS = _env_int("ADMIN_SESSION_TTL_SECONDS", 3600)
+
+LOGIN_ATTEMPT_WINDOW_SECONDS = _env_int("LOGIN_ATTEMPT_WINDOW_SECONDS", 900)
+LOGIN_ATTEMPT_LIMIT = _env_int("LOGIN_ATTEMPT_LIMIT", 6)
+LOGIN_BLOCK_SECONDS = _env_int("LOGIN_BLOCK_SECONDS", 1200)
+
+ADMIN_SESSION_PATH = "admin_panel_sessions"
+ADMIN_LOGIN_GUARD_PATH = "admin_panel_login_guard"
 
 
 # ---------------------------------------------------------------------------
@@ -39,6 +63,43 @@ def firebase_url(path: str) -> str:
     return _with_auth(f"{_base_url()}/{cleaned}.json")
 
 
+def request_origin(handler) -> str:
+    return (handler.headers.get("Origin") or "").strip().rstrip("/")
+
+
+def request_host_origin(handler) -> str:
+    host = (handler.headers.get("Host") or "").strip()
+    if not host:
+        return ""
+    proto = (handler.headers.get("X-Forwarded-Proto") or "https").strip().lower()
+    if proto not in ("http", "https"):
+        proto = "https"
+    return f"{proto}://{host}"
+
+
+def is_allowed_origin(handler, origin: str) -> bool:
+    if not origin:
+        return True
+
+    if "*" in PANEL_ORIGINS:
+        return True
+
+    if PANEL_ORIGINS:
+        return origin in PANEL_ORIGINS
+
+    host_origin = request_host_origin(handler)
+    if not host_origin:
+        return False
+    return hmac.compare_digest(origin, host_origin)
+
+
+def validate_request_origin(handler) -> Tuple[bool, str]:
+    origin = request_origin(handler)
+    if not is_allowed_origin(handler, origin):
+        return False, "Origin neautorizat"
+    return True, ""
+
+
 def read_json(handler) -> Tuple[Dict[str, Any], Optional[str]]:
     try:
         length = int(handler.headers.get("Content-Length", 0))
@@ -56,23 +117,53 @@ def read_json(handler) -> Tuple[Dict[str, Any], Optional[str]]:
 
 
 def cors(handler) -> None:
-    handler.send_header("Access-Control-Allow-Origin", PANEL_ORIGIN)
+    origin = request_origin(handler)
+    host_origin = request_host_origin(handler)
+
+    allow_origin = "null"
+    if origin and is_allowed_origin(handler, origin):
+        allow_origin = origin
+    elif "*" in PANEL_ORIGINS:
+        allow_origin = "*"
+    elif PANEL_ORIGINS:
+        allow_origin = PANEL_ORIGINS[0]
+    elif host_origin:
+        allow_origin = host_origin
+
+    handler.send_header("Access-Control-Allow-Origin", allow_origin)
     handler.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
-    handler.send_header("Access-Control-Allow-Headers", "Content-Type")
+    handler.send_header("Access-Control-Allow-Headers", "Content-Type, X-Admin-Csrf")
+    handler.send_header("Access-Control-Allow-Credentials", "true")
+    handler.send_header("Vary", "Origin")
 
 
-def send_json(handler, status: int, payload: Dict[str, Any]) -> None:
+def send_json(
+    handler,
+    status: int,
+    payload: Dict[str, Any],
+    extra_headers: Optional[List[Tuple[str, str]]] = None,
+) -> None:
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json")
     cors(handler)
+    if extra_headers:
+        for key, value in extra_headers:
+            handler.send_header(key, value)
     handler.end_headers()
     handler.wfile.write(json.dumps(payload).encode("utf-8"))
 
 
 def validate_admin(body: Dict[str, Any]) -> Tuple[bool, str]:
+    admin_key = str(body.get("adminKey", ""))
+    return validate_admin_key(admin_key)
+
+
+def validate_admin_key(admin_key: str) -> Tuple[bool, str]:
     if not ADMIN_KEY:
         return False, "ADMIN_KEY lipseste in Vercel env"
-    if body.get("adminKey") != ADMIN_KEY:
+    if not admin_key:
+        return False, "Cheie admin lipseste"
+    if not hmac.compare_digest(admin_key, ADMIN_KEY):
         return False, "Cheie admin invalida"
     return True, ""
 
@@ -125,6 +216,206 @@ def firebase_post(path: str, payload: Dict[str, Any]) -> Tuple[bool, Any, str]:
 
 def firebase_put(path: str, payload: Dict[str, Any]) -> Tuple[bool, Any, str]:
     return firebase_write(path, payload, "PUT")
+
+
+def firebase_patch(path: str, payload: Dict[str, Any]) -> Tuple[bool, Any, str]:
+    return firebase_write(path, payload, "PATCH")
+
+
+def firebase_delete(path: str) -> Tuple[bool, Any, str]:
+    try:
+        response = requests.delete(firebase_url(path), timeout=12)
+    except Exception as exc:
+        return False, None, f"Conexiune Firebase esuata: {exc}"
+
+    if response.status_code not in (200, 204):
+        return False, None, f"Firebase delete HTTP {response.status_code}: {response.text[:250]}"
+
+    try:
+        data = response.json() if response.text else {}
+    except Exception:
+        data = {}
+    return True, data, ""
+
+
+# ---------------------------------------------------------------------------
+# Session / security helpers
+# ---------------------------------------------------------------------------
+
+def parse_cookies(handler) -> Dict[str, str]:
+    raw = handler.headers.get("Cookie") or ""
+    if not raw:
+        return {}
+    jar = cookies.SimpleCookie()
+    try:
+        jar.load(raw)
+    except Exception:
+        return {}
+    return {key: morsel.value for key, morsel in jar.items()}
+
+
+def get_session_id(handler) -> str:
+    return parse_cookies(handler).get(SESSION_COOKIE_NAME, "").strip()
+
+
+def _token_sha256(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def client_fingerprint(handler) -> str:
+    forwarded_for = (handler.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    real_ip = (handler.headers.get("X-Real-IP") or "").strip()
+    ip = forwarded_for or real_ip or "-"
+    user_agent = (handler.headers.get("User-Agent") or "-").strip()
+    raw = f"{ip}|{user_agent}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def build_session_cookie(session_id: str, max_age: int = ADMIN_SESSION_TTL_SECONDS) -> str:
+    secure = "Secure; " if SESSION_COOKIE_SECURE else ""
+    return (
+        f"{SESSION_COOKIE_NAME}={session_id}; "
+        f"Path=/; HttpOnly; {secure}SameSite=Strict; Max-Age={max_age}"
+    )
+
+
+def clear_session_cookie() -> str:
+    secure = "Secure; " if SESSION_COOKIE_SECURE else ""
+    return (
+        f"{SESSION_COOKIE_NAME}=; "
+        f"Path=/; HttpOnly; {secure}SameSite=Strict; Max-Age=0"
+    )
+
+
+def _login_guard_key(handler, admin_name: str) -> str:
+    normalized = normalize_query(admin_name)[:64] or "unknown"
+    fp = client_fingerprint(handler)
+    return hashlib.sha256(f"{normalized}|{fp}".encode("utf-8")).hexdigest()
+
+
+def check_login_attempts(handler, admin_name: str) -> Tuple[bool, str, str]:
+    key = _login_guard_key(handler, admin_name)
+    now = int(time.time())
+    path = f"{ADMIN_LOGIN_GUARD_PATH}/{key}"
+
+    ok, payload, _ = firebase_get(path)
+    if ok and isinstance(payload, dict):
+        blocked_until = parse_int(payload.get("blocked_until", 0), 0)
+        if blocked_until > now:
+            retry_after = blocked_until - now
+            return False, f"Prea multe incercari. Reincearca in {retry_after}s.", key
+
+        first_ts = parse_int(payload.get("first_ts", 0), 0)
+        if first_ts and (now - first_ts) > LOGIN_ATTEMPT_WINDOW_SECONDS:
+            firebase_delete(path)
+
+    return True, "", key
+
+
+def register_login_failure(key: str) -> Tuple[int, int]:
+    now = int(time.time())
+    path = f"{ADMIN_LOGIN_GUARD_PATH}/{key}"
+
+    count = 1
+    first_ts = now
+    blocked_until = 0
+
+    ok, payload, _ = firebase_get(path)
+    if ok and isinstance(payload, dict):
+        previous_first = parse_int(payload.get("first_ts", 0), 0)
+        previous_count = parse_int(payload.get("count", 0), 0)
+        if previous_first and (now - previous_first) <= LOGIN_ATTEMPT_WINDOW_SECONDS:
+            first_ts = previous_first
+            count = previous_count + 1
+
+    if count >= LOGIN_ATTEMPT_LIMIT:
+        blocked_until = now + LOGIN_BLOCK_SECONDS
+
+    firebase_put(
+        path,
+        {
+            "count": count,
+            "first_ts": first_ts,
+            "last_fail_ts": now,
+            "blocked_until": blocked_until,
+        },
+    )
+    return count, blocked_until
+
+
+def clear_login_failures(key: str) -> None:
+    firebase_delete(f"{ADMIN_LOGIN_GUARD_PATH}/{key}")
+
+
+def create_admin_session(handler, admin_name: str) -> Tuple[bool, str, str, str]:
+    session_id = secrets.token_urlsafe(48)
+    csrf_token = secrets.token_urlsafe(32)
+    now = int(time.time())
+
+    payload = {
+        "admin": admin_name[:64],
+        "created_at": now,
+        "last_seen_at": now,
+        "expires_at": now + ADMIN_SESSION_TTL_SECONDS,
+        "csrf_hash": _token_sha256(csrf_token),
+        "fingerprint": client_fingerprint(handler),
+    }
+
+    ok, _, err = firebase_put(f"{ADMIN_SESSION_PATH}/{session_id}", payload)
+    if not ok:
+        return False, "", "", err
+
+    return True, session_id, csrf_token, ""
+
+
+def destroy_admin_session(session_id: str) -> None:
+    if session_id:
+        firebase_delete(f"{ADMIN_SESSION_PATH}/{session_id}")
+
+
+def validate_admin_session(handler, body: Dict[str, Any]) -> Tuple[bool, str, Optional[str]]:
+    session_id = get_session_id(handler)
+    if not session_id:
+        return False, "Sesiune admin lipsa", None
+
+    csrf_token = (handler.headers.get("X-Admin-Csrf") or "").strip()
+    if not csrf_token:
+        csrf_token = str(body.get("csrfToken", "")).strip()
+    if not csrf_token:
+        return False, "Token CSRF lipsa", None
+
+    path = f"{ADMIN_SESSION_PATH}/{session_id}"
+    ok, payload, err = firebase_get(path)
+    if not ok:
+        return False, err or "Nu am putut valida sesiunea", None
+    if not isinstance(payload, dict):
+        return False, "Sesiune invalida sau expirata", None
+
+    now = int(time.time())
+    expires_at = parse_int(payload.get("expires_at", 0), 0)
+    if expires_at <= now:
+        destroy_admin_session(session_id)
+        return False, "Sesiune expirata", None
+
+    expected_csrf_hash = str(payload.get("csrf_hash", ""))
+    if not expected_csrf_hash or not hmac.compare_digest(expected_csrf_hash, _token_sha256(csrf_token)):
+        return False, "Token CSRF invalid", None
+
+    expected_fingerprint = str(payload.get("fingerprint", ""))
+    current_fingerprint = client_fingerprint(handler)
+    if expected_fingerprint and not hmac.compare_digest(expected_fingerprint, current_fingerprint):
+        destroy_admin_session(session_id)
+        return False, "Sesiune invalida (fingerprint mismatch)", None
+
+    admin_name = str(payload.get("admin", "WebPanel"))[:64] or "WebPanel"
+    firebase_patch(
+        path,
+        {
+            "last_seen_at": now,
+            "expires_at": now + ADMIN_SESSION_TTL_SECONDS,
+        },
+    )
+    return True, "", admin_name
 
 
 # ---------------------------------------------------------------------------

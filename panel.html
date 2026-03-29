@@ -711,12 +711,12 @@
   <script>
     const state = {
       adminName: sessionStorage.getItem("adminName") || "",
-      adminKey: sessionStorage.getItem("adminKey") || "",
+      adminCsrf: sessionStorage.getItem("adminCsrf") || "",
       selectedPlayer: null,
       selectedFaction: "",
     };
 
-    if (!state.adminName || !state.adminKey) {
+    if (!state.adminName || !state.adminCsrf) {
       window.location.href = "/panel-login";
     }
 
@@ -739,6 +739,21 @@
       el.textContent = message;
     }
 
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
+    }
+
+    function clearSessionAndRedirect() {
+      sessionStorage.removeItem("adminName");
+      sessionStorage.removeItem("adminCsrf");
+      window.location.href = "/panel-login";
+    }
+
     function setSelected(username) {
       state.selectedPlayer = username || null;
       if (state.selectedPlayer) {
@@ -747,19 +762,32 @@
     }
 
     async function apiPost(path, payload = {}) {
-      const response = await fetch(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload, adminKey: state.adminKey, adminName: state.adminName }),
-      });
-
-      let data = {};
       try {
-        data = await response.json();
+        const response = await fetch(path, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Admin-Csrf": state.adminCsrf,
+          },
+          credentials: "same-origin",
+          body: JSON.stringify({ ...payload }),
+        });
+
+        let data = {};
+        try {
+          data = await response.json();
+        } catch (_) {
+          data = { ok: false, msg: "Raspuns API invalid" };
+        }
+
+        if (response.status === 401 || response.status === 403) {
+          clearSessionAndRedirect();
+        }
+
+        return data;
       } catch (_) {
-        data = { ok: false, msg: "Raspuns API invalid" };
+        return { ok: false, msg: "Conexiune esuata catre API." };
       }
-      return data;
     }
 
     function addActivity(action, target, ok) {
@@ -770,7 +798,7 @@
 
       const row = document.createElement("tr");
       const time = new Date().toLocaleTimeString("ro-RO");
-      row.innerHTML = `<td>${time}</td><td>${action}</td><td>${target}</td><td>${ok ? "OK" : "ERR"}</td>`;
+      row.innerHTML = `<td>${escapeHtml(time)}</td><td>${escapeHtml(action)}</td><td>${escapeHtml(target)}</td><td>${ok ? "OK" : "ERR"}</td>`;
       body.prepend(row);
 
       while (body.children.length > 25) {
@@ -792,13 +820,13 @@
       const topFactions = data.top_factions || [];
       const factionsBody = document.getElementById("top-factions-body");
       factionsBody.innerHTML = topFactions.length
-        ? topFactions.map((f, i) => `<tr><td>${i + 1}</td><td>${f.name}</td><td>${formatNumber(f.members)}</td></tr>`).join("")
+        ? topFactions.map((f, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(f.name || "-")}</td><td>${formatNumber(f.members)}</td></tr>`).join("")
         : "<tr><td colspan='3' style='color:var(--muted);text-align:center;'>Nu exista date.</td></tr>";
 
       const richest = data.richest || [];
       const richBody = document.getElementById("top-rich-body");
       richBody.innerHTML = richest.length
-        ? richest.map((p, i) => `<tr><td>${i + 1}</td><td>${p.username}</td><td>${formatNumber(p.total)}</td><td>${p.faction || "Civil"}</td></tr>`).join("")
+        ? richest.map((p, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(p.username || "-")}</td><td>${formatNumber(p.total)}</td><td>${escapeHtml(p.faction || "Civil")}</td></tr>`).join("")
         : "<tr><td colspan='4' style='color:var(--muted);text-align:center;'>Nu exista date.</td></tr>";
     }
 
@@ -806,7 +834,7 @@
       const body = document.getElementById("faction-grid");
       const data = await apiPost("/api/factions", {});
       if (!data.ok) {
-        body.innerHTML = `<tr><td colspan='4' style='color:#fecaca;text-align:center;'>${data.msg || "Eroare"}</td></tr>`;
+        body.innerHTML = `<tr><td colspan='4' style='color:#fecaca;text-align:center;'>${escapeHtml(data.msg || "Eroare")}</td></tr>`;
         return;
       }
 
@@ -815,9 +843,9 @@
         ? rows.map((f, i) => `
           <tr>
             <td>${i + 1}</td>
-            <td>${f.name}</td>
+            <td>${escapeHtml(f.name || "-")}</td>
             <td>${formatNumber(f.members)}</td>
-            <td><button class="btn small alt" data-load-faction="${f.name}">Load Members</button></td>
+            <td><button class="btn small alt" data-load-faction="${escapeHtml(f.name || "")}">Load Members</button></td>
           </tr>
         `).join("")
         : "<tr><td colspan='4' style='color:var(--muted);text-align:center;'>Nu exista factiuni.</td></tr>";
@@ -845,7 +873,7 @@
       state.selectedFaction = faction;
       const data = await apiPost("/api/faction-members", { faction, query, limit: 120 });
       if (!data.ok) {
-        body.innerHTML = `<tr><td colspan='6' style='color:#fecaca;text-align:center;'>${data.msg || "Eroare"}</td></tr>`;
+        body.innerHTML = `<tr><td colspan='6' style='color:#fecaca;text-align:center;'>${escapeHtml(data.msg || "Eroare")}</td></tr>`;
         return;
       }
 
@@ -853,12 +881,12 @@
       body.innerHTML = members.length
         ? members.map((m) => `
           <tr>
-            <td>${m.username}</td>
+            <td>${escapeHtml(m.username || "-")}</td>
             <td>${m.rank || 0}</td>
             <td>${m.level || 0}</td>
             <td>${formatNumber(m.cash || 0)}</td>
             <td>${m.cars_count || 0}</td>
-            <td>${m.last_online || "-"}</td>
+            <td>${escapeHtml(m.last_online || "-")}</td>
           </tr>
         `).join("")
         : "<tr><td colspan='6' style='color:var(--muted);text-align:center;'>Niciun membru gasit.</td></tr>";
@@ -873,13 +901,13 @@
 
       body.innerHTML = users.map((u) => `
         <tr>
-          <td><button class="btn small alt" data-load="${u.username}">${u.username}</button></td>
-          <td>${u.faction || "Civil"}</td>
+          <td><button class="btn small alt" data-load="${escapeHtml(u.username || "")}">${escapeHtml(u.username || "-")}</button></td>
+          <td>${escapeHtml(u.faction || "Civil")}</td>
           <td>${u.level || 0}</td>
           <td>${formatNumber(u.cash || 0)}</td>
           <td>${u.cars_count || 0}</td>
           <td>${(u.house_owned || 0) > 0 ? "#" + u.house_owned : "-"}</td>
-          <td>${u.last_online || "-"}</td>
+          <td>${escapeHtml(u.last_online || "-")}</td>
         </tr>
       `).join("");
 
@@ -915,7 +943,7 @@
       kv.innerHTML = `
         <div><b>Level</b>${player.level || 0}</div>
         <div><b>RP</b>${player.rp || 0}</div>
-        <div><b>Job</b>${player.job || "None"}</div>
+        <div><b>Job</b>${escapeHtml(player.job || "None")}</div>
         <div><b>Cash</b>${formatNumber(player.cash || 0)}</div>
         <div><b>Bank</b>${formatNumber(player.bank || 0)}</div>
         <div><b>Hours</b>${player.hours || 0}</div>
@@ -923,7 +951,7 @@
         <div><b>House</b>${(player.house_owned || 0) > 0 ? "#" + player.house_owned : "Nu are"}</div>
         <div><b>Garage Slots</b>${player.garage_slots || 0}</div>
         <div><b>Cars Count</b>${player.cars_count || 0}</div>
-        <div><b>Last Online</b>${player.last_online || "-"}</div>
+        <div><b>Last Online</b>${escapeHtml(player.last_online || "-")}</div>
       `;
 
       const cars = Array.isArray(player.cars) ? player.cars : [];
@@ -931,11 +959,11 @@
         ? cars.map((car, index) => `
           <tr>
             <td>${index + 1}</td>
-            <td>${car.nume || "-"}</td>
-            <td>${car.model || "-"}</td>
-            <td>${car.status || "-"}</td>
+            <td>${escapeHtml(car.nume || "-")}</td>
+            <td>${escapeHtml(car.model || "-")}</td>
+            <td>${escapeHtml(car.status || "-")}</td>
             <td>${car.km || 0}</td>
-            <td>${car.culoare || "-"}</td>
+            <td>${escapeHtml(car.culoare || "-")}</td>
           </tr>
         `).join("")
         : "<tr><td colspan='6' style='color:var(--muted);text-align:center;'>Fara masini.</td></tr>";
@@ -961,7 +989,7 @@
       const body = document.getElementById("houses-body");
       const data = await apiPost("/api/houses", { query, limit: 250 });
       if (!data.ok) {
-        body.innerHTML = `<tr><td colspan='7' style='color:#fecaca;text-align:center;'>${data.msg || "Eroare"}</td></tr>`;
+        body.innerHTML = `<tr><td colspan='7' style='color:#fecaca;text-align:center;'>${escapeHtml(data.msg || "Eroare")}</td></tr>`;
         return;
       }
 
@@ -970,12 +998,12 @@
         ? houses.map((h) => `
           <tr>
             <td>#${h.house_id}</td>
-            <td>${h.owner}</td>
-            <td>${h.rp_name || h.owner}</td>
-            <td>${h.faction || "Civil"}</td>
+            <td>${escapeHtml(h.owner || "-")}</td>
+            <td>${escapeHtml(h.rp_name || h.owner || "-")}</td>
+            <td>${escapeHtml(h.faction || "Civil")}</td>
             <td>${formatNumber(h.cash || 0)}</td>
             <td>${formatNumber(h.bank || 0)}</td>
-            <td>${h.last_online || "-"}</td>
+            <td>${escapeHtml(h.last_online || "-")}</td>
           </tr>
         `).join("")
         : "<tr><td colspan='7' style='color:var(--muted);text-align:center;'>Nu exista case detinute.</td></tr>";
@@ -987,7 +1015,7 @@
       const body = document.getElementById("vehicles-body");
       const data = await apiPost("/api/vehicles", { model, owner, limit: 350 });
       if (!data.ok) {
-        body.innerHTML = `<tr><td colspan='7' style='color:#fecaca;text-align:center;'>${data.msg || "Eroare"}</td></tr>`;
+        body.innerHTML = `<tr><td colspan='7' style='color:#fecaca;text-align:center;'>${escapeHtml(data.msg || "Eroare")}</td></tr>`;
         return;
       }
 
@@ -995,13 +1023,13 @@
       body.innerHTML = vehicles.length
         ? vehicles.map((v) => `
           <tr>
-            <td>${v.owner}</td>
-            <td>${v.owner_faction || "Civil"}</td>
-            <td>${v.model || "-"}</td>
-            <td>${v.name || "-"}</td>
-            <td>${v.status || "-"}</td>
+            <td>${escapeHtml(v.owner || "-")}</td>
+            <td>${escapeHtml(v.owner_faction || "Civil")}</td>
+            <td>${escapeHtml(v.model || "-")}</td>
+            <td>${escapeHtml(v.name || "-")}</td>
+            <td>${escapeHtml(v.status || "-")}</td>
             <td>${v.km || 0}</td>
-            <td>${v.color || "-"}</td>
+            <td>${escapeHtml(v.color || "-")}</td>
           </tr>
         `).join("")
         : "<tr><td colspan='7' style='color:var(--muted);text-align:center;'>Niciun vehicul gasit.</td></tr>";
@@ -1011,7 +1039,7 @@
       const body = document.getElementById("logs-body");
       const data = await apiPost("/api/logs", { action: "list", limit: 150 });
       if (!data.ok) {
-        body.innerHTML = `<tr><td colspan='6' style='color:#fecaca;text-align:center;'>${data.msg || "Eroare"}</td></tr>`;
+        body.innerHTML = `<tr><td colspan='6' style='color:#fecaca;text-align:center;'>${escapeHtml(data.msg || "Eroare")}</td></tr>`;
         return;
       }
 
@@ -1020,11 +1048,11 @@
         ? logs.map((log) => `
           <tr>
             <td>${formatTs(log.ts)}</td>
-            <td>${log.admin || "-"}</td>
-            <td>${log.event_type || "-"}</td>
-            <td>${log.target || "-"}</td>
-            <td>${log.status || "INFO"}</td>
-            <td>${log.message || "-"}</td>
+            <td>${escapeHtml(log.admin || "-")}</td>
+            <td>${escapeHtml(log.event_type || "-")}</td>
+            <td>${escapeHtml(log.target || "-")}</td>
+            <td>${escapeHtml(log.status || "INFO")}</td>
+            <td>${escapeHtml(log.message || "-")}</td>
           </tr>
         `).join("")
         : "<tr><td colspan='6' style='color:var(--muted);text-align:center;'>Fara loguri.</td></tr>";
@@ -1079,9 +1107,22 @@
       });
     });
 
-    document.getElementById("logout-btn").addEventListener("click", () => {
-      sessionStorage.clear();
-      window.location.href = "/panel-login";
+    document.getElementById("logout-btn").addEventListener("click", async () => {
+      try {
+        await fetch("/api/admin-logout", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Admin-Csrf": state.adminCsrf,
+          },
+          credentials: "same-origin",
+          body: JSON.stringify({}),
+        });
+      } catch (_) {
+        // Ignore network errors on logout; local cleanup still happens.
+      } finally {
+        clearSessionAndRedirect();
+      }
     });
 
     document.getElementById("quick-search-btn").addEventListener("click", async () => {

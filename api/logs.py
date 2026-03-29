@@ -1,19 +1,35 @@
 ﻿from http.server import BaseHTTPRequestHandler
 
-from api._common import log_event, read_json, read_logs, send_json, validate_admin
+from api._common import (
+    log_event,
+    read_json,
+    read_logs,
+    send_json,
+    validate_admin_session,
+    validate_request_origin,
+)
 
 
 class handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
+        origin_ok, origin_err = validate_request_origin(self)
+        if not origin_ok:
+            send_json(self, 403, {"ok": False, "msg": origin_err})
+            return
         send_json(self, 200, {"ok": True})
 
     def do_POST(self):
+        origin_ok, origin_err = validate_request_origin(self)
+        if not origin_ok:
+            send_json(self, 403, {"ok": False, "msg": origin_err})
+            return
+
         body, err = read_json(self)
         if err:
             send_json(self, 400, {"ok": False, "msg": err})
             return
 
-        ok, auth_err = validate_admin(body)
+        ok, auth_err, admin_name = validate_admin_session(self, body)
         if not ok:
             send_json(self, 401, {"ok": False, "msg": auth_err})
             return
@@ -21,7 +37,7 @@ class handler(BaseHTTPRequestHandler):
         action = str(body.get("action", "list")).strip().lower()
 
         if action == "add":
-            admin = str(body.get("adminName", "WebPanel"))
+            admin = admin_name or "WebPanel"
             event_type = str(body.get("event_type", "Manual"))
             target = str(body.get("target", "-"))
             status = str(body.get("status", "INFO"))

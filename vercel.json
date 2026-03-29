@@ -6,6 +6,8 @@
     { "src": "*.css", "use": "@vercel/static" }
   ],
   "routes": [
+    { "src": "/api/admin-login", "dest": "/api/admin_login.py" },
+    { "src": "/api/admin-logout", "dest": "/api/admin_logout.py" },
     { "src": "/api/command", "dest": "/api/command.py" },
     { "src": "/api/dashboard", "dest": "/api/dashboard.py" },
     { "src": "/api/player", "dest": "/api/player.py" },

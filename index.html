@@ -496,7 +496,7 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-app.js";
         import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged, signOut, sendEmailVerification } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-auth.js";
-        import { getDatabase, ref, set, get, child, update, onValue } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-database.js";
+        import { getDatabase, ref, set, get, update, onValue, remove } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-database.js";
 
         const firebaseConfig = {
             apiKey: "AIzaSyDwD_aL4yioTc16MOCxz7cVec_eSKfABlo",
@@ -513,6 +513,10 @@
         const auth = getAuth(app);
         const db = getDatabase(app);
         let userStatsListener = null;
+        const ROBLOX_USERNAME_PATTERN = /^[A-Za-z0-9_]{3,20}$/;
+        const VERIFICATION_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        const VERIFICATION_CODE_LENGTH = 8;
+        const VERIFICATION_TTL_MS = 20 * 60 * 1000;
 
         // --- DEFINIM TOAST (NOTIFICARI) ---
         const Toast = Swal.mixin({
@@ -599,7 +603,7 @@
                     if (siteData.verified === false || siteData.verified === undefined) {
                         document.getElementById('verify-overlay').style.display = 'flex';
                         document.getElementById('verify-name').innerText = siteData.robloxUsername;
-                        gasesteCodulUserului(user.uid);
+                        gasesteCodulUserului(user.uid, siteData.robloxUsername);
                     } else {
                         document.getElementById('verify-overlay').style.display = 'none';
                         ascultaDateJoc(siteData.robloxUsername);
@@ -619,16 +623,87 @@
         });
 
         // --- RESTUL FUNCTIILOR ---
-        async function gasesteCodulUserului(uid) {
-            const snap = await get(ref(db, 'verification_codes'));
-            let gasit = false;
-            snap.forEach(child => {
-                if(child.val().uid === uid) {
-                    document.getElementById('verification-code').innerText = "/link " + child.key;
-                    gasit = true;
+        function genereazaCodVerificare() {
+            const bytes = new Uint8Array(VERIFICATION_CODE_LENGTH);
+            crypto.getRandomValues(bytes);
+            let code = "";
+            for (let i = 0; i < VERIFICATION_CODE_LENGTH; i++) {
+                code += VERIFICATION_CODE_ALPHABET[bytes[i] % VERIFICATION_CODE_ALPHABET.length];
+            }
+            return code;
+        }
+
+        async function creeazaCodVerificare(uid, robloxName) {
+            const byUidRef = ref(db, 'verification_by_uid/' + uid);
+            const byUidSnapshot = await get(byUidRef);
+            if (byUidSnapshot.exists()) {
+                const oldCode = byUidSnapshot.val()?.code;
+                if (oldCode) {
+                    await remove(ref(db, 'verification_codes/' + oldCode));
                 }
+            }
+
+            let code = "";
+            for (let i = 0; i < 8; i++) {
+                const candidate = genereazaCodVerificare();
+                const candidateSnapshot = await get(ref(db, 'verification_codes/' + candidate));
+                if (!candidateSnapshot.exists()) {
+                    code = candidate;
+                    break;
+                }
+            }
+
+            if (!code) {
+                throw new Error("Nu am putut genera cod unic.");
+            }
+
+            const now = Date.now();
+            const payload = {
+                uid,
+                robloxName: robloxName || "unknown",
+                createdAt: now,
+                expiresAt: now + VERIFICATION_TTL_MS,
+            };
+
+            await set(ref(db, 'verification_codes/' + code), payload);
+            await set(byUidRef, {
+                code,
+                createdAt: payload.createdAt,
+                expiresAt: payload.expiresAt,
             });
-            if(!gasit) document.getElementById('verification-code').innerText = "LIPSA COD";
+
+            return code;
+        }
+
+        async function gasesteCodulUserului(uid, robloxName) {
+            try {
+                const byUidRef = ref(db, 'verification_by_uid/' + uid);
+                const byUidSnapshot = await get(byUidRef);
+                let code = byUidSnapshot.exists() ? byUidSnapshot.val()?.code : null;
+
+                if (code) {
+                    const codeRef = ref(db, 'verification_codes/' + code);
+                    const codeSnapshot = await get(codeRef);
+                    const codeData = codeSnapshot.val();
+                    const now = Date.now();
+                    const expired = !codeData || (codeData.expiresAt && codeData.expiresAt < now);
+                    const invalidOwner = codeData && codeData.uid !== uid;
+
+                    if (expired || invalidOwner) {
+                        await remove(codeRef);
+                        await remove(byUidRef);
+                        code = null;
+                    }
+                }
+
+                if (!code) {
+                    code = await creeazaCodVerificare(uid, robloxName);
+                }
+
+                document.getElementById('verification-code').innerText = "/link " + code;
+            } catch (_) {
+                document.getElementById('verification-code').innerText = "EROARE COD";
+            }
         }
 
         function ascultaDateJoc(numeRoblox) {
@@ -661,7 +736,24 @@
                         data.masini.forEach(car => {
                             const row = document.createElement('tr');
                             const statusColor = (car.status === "Spawned" || car.status === "Stored") ? "vehicle-status-ok" : "vehicle-status-broken";
-                            row.innerHTML = `<td>${car.model}</td><td>${car.nume}</td><td>${car.culoare}</td><td>${car.km} km</td><td class="${statusColor}">${car.status}</td>`;
+                            const modelCell = document.createElement('td');
+                            const nameCell = document.createElement('td');
+                            const colorCell = document.createElement('td');
+                            const kmCell = document.createElement('td');
+                            const statusCell = document.createElement('td');
+
+                            modelCell.textContent = String(car.model || "-");
+                            nameCell.textContent = String(car.nume || "-");
+                            colorCell.textContent = String(car.culoare || "-");
+                            kmCell.textContent = `${Number(car.km || 0)} km`;
+                            statusCell.textContent = String(car.status || "-");
+                            statusCell.className = statusColor;
+
+                            row.appendChild(modelCell);
+                            row.appendChild(nameCell);
+                            row.appendChild(colorCell);
+                            row.appendChild(kmCell);
+                            row.appendChild(statusCell);
                             garageList.appendChild(row);
                         });
                     } else {
@@ -685,11 +777,13 @@
             
             if(!robloxName || !email || !pass) return Toast.fire({ icon: 'warning', title: 'Completează tot!' });
             
-            const randomCode = Math.floor(1000 + Math.random() * 9000).toString();
+            if(!ROBLOX_USERNAME_PATTERN.test(robloxName)) {
+                return Toast.fire({ icon: 'warning', title: 'Username Roblox invalid (3-20, litere/cifre/_)' });
+            }
             try {
                 const uc = await createUserWithEmailAndPassword(auth, email, pass);
                 await set(ref(db, 'site_users/' + uc.user.uid), { robloxUsername: robloxName, email: email, verified: false });
-                await set(ref(db, 'verification_codes/' + randomCode), { uid: uc.user.uid, robloxName: robloxName });
+                await creeazaCodVerificare(uc.user.uid, robloxName);
                 
                 Swal.fire({
                     icon: 'success',
@@ -729,9 +823,8 @@
             const snapshot = await get(ref(db, 'site_users/' + auth.currentUser.uid));
             const siteData = snapshot.val();
             if(siteData) {
-                const randomCode = Math.floor(1000 + Math.random() * 9000).toString();
+                const randomCode = await creeazaCodVerificare(auth.currentUser.uid, siteData.robloxUsername);
                 await update(ref(db, 'site_users/' + auth.currentUser.uid), { verified: false });
-                await set(ref(db, 'verification_codes/' + randomCode), { uid: auth.currentUser.uid, robloxName: siteData.robloxUsername });
                 document.getElementById('verification-code').innerText = "/link " + randomCode;
                 Toast.fire({ icon: 'info', title: 'Cod nou generat!' });
             }
